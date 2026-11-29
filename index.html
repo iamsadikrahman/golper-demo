@@ -363,6 +363,11 @@ footer{color:#5f7266;font-size:12.5px;text-align:center;margin-top:36px;line-hei
         <p style="margin:0 0 10px">এনএসআই প্রিলিমিনারির আসল ছকে পূর্ণ মহড়া দিতে চাইলে এই বোতামটি চাপো। প্রশ্ন থাকবে ১০০টি, সময় ঠিক ৬০ মিনিট, বাংলা ৩০, English ২৫, গণিত ২৫ আর সাধারণ জ্ঞান ২০, ভুল উত্তরে ০.৫ নম্বর কাটা যাবে। ফলাফলে বিষয়ভিত্তিক আলাদা হিসাবও পাবে।</p>
         <button class="btn ghost" onclick="startNsiMock()">এনএসআই মডেল টেস্ট শুরু করো</button>
       </div>
+      <div style="border-top:1px solid var(--line);margin-top:16px;padding-top:14px">
+        <p style="margin:0 0 10px">বর্তমান প্যাটার্ন মোডে প্রশ্ন বণ্টন হয় ৪৪তম থেকে ৫০তম বিসিএসে কোন টপিক থেকে কত প্রশ্ন এসেছে সেই ওজন অনুযায়ী। বর্তমানে ভারী টপিকগুলো সামনে আসবে বেশি, পুরনো আমলের ভারী টপিক পেছনে সরে যাবে, তবে সিলেবাসের কোনো টপিকই পুরোপুরি বাদ যাবে না। বিগত প্রশ্নের ক্ষেত্রে সাম্প্রতিক পরীক্ষার প্রশ্নই আগে আসবে।</p>
+        <button class="btn ghost" onclick="startPatternMock()">বর্তমান প্যাটার্ন মক টেস্ট শুরু করো</button>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:14px;color:var(--muted)"><input type="checkbox" id="patternToggle" onchange="setPattern(this.checked)"> সব মক টেস্টে বর্তমান প্যাটার্ন চালু রাখো</label>
+      </div>
       <p id="mockHistory" style="margin:12px 0 0;font-size:13.5px"></p>
     </div>
 
@@ -988,11 +993,61 @@ function goMock(){
 
 /* ---------- mock test: timed exam with negative marking ---------- */
 var mock = null, mockResult = null, mockTimerId = null;
+
+/* ---------- current pattern mode: weightage from the 44th to 50th BCS ---------- */
+function examNo(s){
+  var d = String(s || "").replace(/[০-৯]/g, function(c){ return "০১২৩৪৫৬৭৮৯".indexOf(c); });
+  var m = d.match(/\d+/);
+  return m ? parseInt(m[0], 10) : 0;
+}
+function recentCount(t){
+  if (t.__recent != null) return t.__recent;
+  var n = 0;
+  (t.past || []).forEach(function(p){ if (examNo(p.bcs) >= 44) n++; });
+  t.__recent = n;
+  return n;
+}
+function patternOn(){ return !!DB.__pattern; }
+function setPattern(v){
+  DB.__pattern = !!v;
+  saveDB();
+  syncPatternToggle();
+}
+function syncPatternToggle(){
+  var el = document.getElementById("patternToggle");
+  if (el) el.checked = patternOn();
+}
+function drawWeighted(pool, n, recentFirst){
+  var byTopic = {}, order = [];
+  pool.forEach(function(pair){
+    var key = pair[0] ? pair[0].name : "__extra";
+    if (!byTopic[key]){ byTopic[key] = { t: pair[0], entries: [] }; order.push(key); }
+    byTopic[key].entries.push(pair);
+  });
+  var bags = order.map(function(key){
+    var b = byTopic[key];
+    var entries = shuffle(b.entries);
+    if (recentFirst) entries.sort(function(x, y){ return (examNo(y[1].bcs) >= 44 ? 1 : 0) - (examNo(x[1].bcs) >= 44 ? 1 : 0); });
+    return { t: b.t, entries: entries, w: (b.t ? recentCount(b.t) : 0) + 1 };
+  });
+  var out = [];
+  while (out.length < n){
+    var alive = bags.filter(function(b){ return b.entries.length; });
+    if (!alive.length) break;
+    var total = 0;
+    alive.forEach(function(b){ total += b.w; });
+    var r = Math.random() * total, pick = alive[0];
+    for (var i = 0; i < alive.length; i++){ r -= alive[i].w; if (r <= 0){ pick = alive[i]; break; } }
+    out.push(pick.entries.shift());
+  }
+  return out;
+}
 function fmtScore(x){ return bn(String(x)); }
 function mockHist(){ if (!DB.__mock) DB.__mock = []; return DB.__mock; }
-function startMock(){
+function startMock(forcePattern){
   var count = parseInt(document.getElementById("mockCount").value, 10) || 25;
   var source = document.getElementById("mockSource").value;
+  var usePattern = !!forcePattern || patternOn();
   var pastPool = [], factPool = [];
   TOPICS.forEach(function(t){
     (t.past || []).forEach(function(p){ pastPool.push([t, p]); });
@@ -1001,18 +1056,18 @@ function startMock(){
   PAST_EXTRA.forEach(function(p){ pastPool.push([null, p]); });
   var qs = [];
   if (source === "past"){
-    qs = shuffle(pastPool).slice(0, count).map(function(pair){ return makePast(pair[0], pair[1]); });
+    qs = (usePattern ? drawWeighted(pastPool, count, true) : shuffle(pastPool).slice(0, count)).map(function(pair){ return makePast(pair[0], pair[1]); });
   } else if (source === "facts"){
-    qs = shuffle(factPool).slice(0, count).map(function(pair){ return makeQuestion(pair[0], pair[1]); });
+    qs = (usePattern ? drawWeighted(factPool, count, false) : shuffle(factPool).slice(0, count)).map(function(pair){ return makeQuestion(pair[0], pair[1]); });
   } else {
     var pastN = Math.round(count / 2);
-    qs = shuffle(pastPool).slice(0, pastN).map(function(pair){ return makePast(pair[0], pair[1]); })
-      .concat(shuffle(factPool).slice(0, count - pastN).map(function(pair){ return makeQuestion(pair[0], pair[1]); }));
+    qs = (usePattern ? drawWeighted(pastPool, pastN, true) : shuffle(pastPool).slice(0, pastN)).map(function(pair){ return makePast(pair[0], pair[1]); })
+      .concat((usePattern ? drawWeighted(factPool, count - pastN, false) : shuffle(factPool).slice(0, count - pastN)).map(function(pair){ return makeQuestion(pair[0], pair[1]); }));
     qs = shuffle(qs);
   }
   if (!qs.length){ alert("প্রশ্ন লোড হয়নি, আবার চেষ্টা করো।"); return; }
   mock = { qs: qs, sel: qs.map(function(){ return -1; }), i: 0,
-           startedAt: Date.now(), endsAt: Date.now() + qs.length * 60000, total: qs.length };
+           startedAt: Date.now(), endsAt: Date.now() + qs.length * 60000, total: qs.length, pattern: usePattern };
   mockResult = null;
   setView("mock");
   setHash("#/mock");
@@ -1023,6 +1078,7 @@ function startMock(){
 }
 var lastMockNsi = false;
 function restartMock(){ if (lastMockNsi) startNsiMock(); else startMock(); }
+function startPatternMock(){ startMock(true); }
 function startNsiMock(){
   var plan = [["bangla", 30], ["english", 25], ["math", 25], ["gk", 20]];
   var qs = [];
@@ -1109,11 +1165,11 @@ function submitMock(auto){
   });
   var score = right - wrong * 0.5;
   var usedSec = Math.round((Date.now() - mock.startedAt) / 1000);
-  mockHist().unshift({ at: Date.now(), total: mock.total, right: right, wrong: wrong, score: score, nsi: !!mock.nsi });
+  mockHist().unshift({ at: Date.now(), total: mock.total, right: right, wrong: wrong, score: score, nsi: !!mock.nsi, pattern: !!mock.pattern });
   DB.__mock = mockHist().slice(0, 10);
   bumpDay(); saveDB();
   mockResult = { qs: mock.qs, sel: mock.sel, right: right, wrong: wrong, skip: skip,
-                 score: score, total: mock.total, usedSec: usedSec, auto: !!auto, nsi: !!mock.nsi };
+                 score: score, total: mock.total, usedSec: usedSec, auto: !!auto, nsi: !!mock.nsi, pattern: !!mock.pattern };
   lastMockNsi = !!mock.nsi;
   mock = null;
   renderMockResult();
@@ -1124,6 +1180,7 @@ function renderMockResult(){
   document.getElementById("mockScore").textContent = fmtScore(r.score) + " / " + bn(r.total);
   document.getElementById("mockScoreLine").textContent =
     (r.auto ? "সময় শেষ হয়ে যাওয়ায় খাতা নিজে থেকেই জমা হয়েছে। " : "") +
+    (r.pattern ? "এই মকটি বর্তমান প্যাটার্ন মোডে হয়েছে, প্রশ্ন বণ্টন ৪৪তম থেকে ৫০তম বিসিএসের ওজন অনুযায়ী। " : "") +
     (r.score >= r.total * 0.7 ? "শক্ত অবস্থান। এই ধারাবাহিকতা থাকলে পরীক্ষার হলে চাপ কমবে।" :
      r.score >= r.total * 0.4 ? "মাঝারি অবস্থান। নিচের রিভিউতে ভুলগুলো দেখে নাও, ওগুলোই এখন সবচেয়ে দামি।" :
      "এখনো অনেক ঘাটতি আছে। রিভিউ ধরে ভুলের টপিকগুলোতে ফিরে যাও, সিস্টেম সেগুলো আবার সামনে আনবে।");
@@ -1175,6 +1232,7 @@ function topicCard(t, idx){
   return "<div class='topic'><h3>" + t.name + "</h3><p>" + t.intro + "</p>" +
     "<div class='meta'><span class='chip'>" + bn(t.items.length) + "টি তথ্য</span>" +
     ((t.past && t.past.length) ? "<span class='chip gold'>" + bn(t.past.length) + "টি আসল বিগত প্রশ্ন</span>" : "") +
+    ((recentCount(t) >= 8) ? "<span class='chip gold'>বর্তমান প্যাটার্নে ভারী</span>" : "") +
     ((t.cards && t.cards.length) ? "<span class='chip'>" + bn(t.cards.length) + "টি কনসেপ্ট কার্ড</span>" : "") +
     "</div><div class='row'><div class='bar'><i style='width:" + mp + "%'></i></div>" +
     "<span class='tpct'>" + pctBn(mp) + "</span></div>" +
@@ -1244,10 +1302,11 @@ function renderHome(){
   document.getElementById("pastCountLine").textContent =
     "প্রশ্নব্যাংকে যাচাই করা আসল প্রশ্ন আছে মোট " + bn(pastTotalAll) + "টি, বাংলায় " + bn(pastTotalAll - pastEn - pastGk - pastMath) + "টি, English বিষয়ে " + bn(pastEn) + "টি, সাধারণ জ্ঞানে " + bn(pastGk) + "টি আর গণিতে " + bn(pastMath) + "টি। এর মধ্যে বিসিএসের " + bn(pastTotalAll - pastOther) + "টি, ব্যাংক, প্রাইমারি, নিবন্ধন ও ভর্তি পরীক্ষার " + bn(pastOther) + "টি।";
   var mh = mockHist();
+  syncPatternToggle();
   document.getElementById("mockHistory").textContent = mh.length ?
     "তোমার শেষ মক টেস্টগুলো, " + mh.slice(0, 3).map(function(m){
       var d = new Date(m.at);
-      return bn(d.getDate()) + "/" + bn(d.getMonth() + 1) + " তারিখে " + (m.nsi ? "এনএসআই মডেল টেস্টে " : "") + bn(m.total) + " প্রশ্নে " + fmtScore(m.score) + " নম্বর";
+      return bn(d.getDate()) + "/" + bn(d.getMonth() + 1) + " তারিখে " + (m.nsi ? "এনএসআই মডেল টেস্টে " : (m.pattern ? "বর্তমান প্যাটার্ন মকে " : "")) + bn(m.total) + " প্রশ্নে " + fmtScore(m.score) + " নম্বর";
     }).join(" · ") : "";
 
   document.getElementById("subjectCards").innerHTML = SUBJECTS.map(function(sub){
